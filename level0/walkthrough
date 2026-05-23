@@ -1,0 +1,153 @@
+# Walkthrough Level0
+
+## Introduction
+Level0 is a challenge within the Rainfall series, a privilege-escalation wargame where each stage presents a vulnerable binary waiting to be defeated. The objective here is straightforward: study the binary, uncover its hidden logic, and leverage it to gain elevated shell access.
+
+
+## Security Checks
+A quick inspection of the binary's built-in defenses immediately highlights a notably weak security posture:
+
+```bash
+level0@RainFall:~$ checksec --file level0 
+RELRO           STACK CANARY      NX            PIE             RPATH      RUNPATH      FILE
+No RELRO        No canary found   NX enabled    No PIE          No RPATH   No RUNPATH   level0
+```
+**Key observations:**
+```
+> **No RELRO** : GOT entries are writable — overwrite attacks against the Global Offset Table are viable.
+
+> **No stack canary** : There is nothing between the buffer and the saved return address, leaving it wide open to overflow.
+
+> **No PIE** : Addresses are baked into the binary at compile time, making memory layout entirely predictable.
+```
+### Analyzing `level0`
+
+The binary accepts command-line arguments. Running it naked — without any arguments — causes an immediate crash:
+
+```
+level0@RainFall:~$ ./level0
+Segmentation fault (core dumped)
+```
+
+Passing random strings produces a curt rejection:
+
+```
+level0@RainFall:~$ ./level0 sfs
+No !
+level0@RainFall:~$ ./level0 hello
+No !
+```
+
+To pierce the veil on what the program actually does with its input, we bring in GDB and disassemble the machine code directly.
+
+---
+
+#### **3. Tools Used**
+- **GDB (GNU Debugger):** Primary tool for stepping through execution and reading disassembled instructions.
+
+---
+
+#### **4. Vulnerability Analysis**
+```
+gdb -> b main
+gdb -> run 
+gdb -> disassemble
+```
+After placing a breakpoint at `main` and triggering it, GDB reveals the full disassembly:
+```
+Dump of assembler code for function main:
+   0x08048ec0 <+0>:	push   ebp
+   0x08048ec1 <+1>:	mov    ebp,esp
+=> 0x08048ec3 <+3>:	and    esp,0xfffffff0
+   0x08048ec6 <+6>:	sub    esp,0x20
+   0x08048ec9 <+9>:	mov    eax,DWORD PTR [ebp+0xc]
+   0x08048ecc <+12>:	add    eax,0x4
+   0x08048ecf <+15>:	mov    eax,DWORD PTR [eax]
+   0x08048ed1 <+17>:	mov    DWORD PTR [esp],eax
+   0x08048ed4 <+20>:	call   0x8049710 <atoi>
+   0x08048ed9 <+25>:	cmp    eax,0x1a7
+   0x08048ede <+30>:	jne    0x8048f58 <main+152>
+   0x08048ee0 <+32>:	mov    DWORD PTR [esp],0x80c5348
+   0x08048ee7 <+39>:	call   0x8050bf0 <strdup>
+   0x08048eec <+44>:	mov    DWORD PTR [esp+0x10],eax
+   0x08048ef0 <+48>:	mov    DWORD PTR [esp+0x14],0x0
+   0x08048ef8 <+56>:	call   0x8054680 <getegid>
+   0x08048efd <+61>:	mov    DWORD PTR [esp+0x1c],eax
+   0x08048f01 <+65>:	call   0x8054670 <geteuid>
+   0x08048f06 <+70>:	mov    DWORD PTR [esp+0x18],eax
+   0x08048f0a <+74>:	mov    eax,DWORD PTR [esp+0x1c]
+   0x08048f0e <+78>:	mov    DWORD PTR [esp+0x8],eax
+   0x08048f12 <+82>:	mov    eax,DWORD PTR [esp+0x1c]
+   0x08048f16 <+86>:	mov    DWORD PTR [esp+0x4],eax
+   0x08048f1a <+90>:	mov    eax,DWORD PTR [esp+0x1c]
+   0x08048f1e <+94>:	mov    DWORD PTR [esp],eax
+   0x08048f21 <+97>:	call   0x8054700 <setresgid>
+   0x08048f26 <+102>:	mov    eax,DWORD PTR [esp+0x18]
+   0x08048f2a <+106>:	mov    DWORD PTR [esp+0x8],eax
+   0x08048f2e <+110>:	mov    eax,DWORD PTR [esp+0x18]
+   0x08048f32 <+114>:	mov    DWORD PTR [esp+0x4],eax
+   0x08048f36 <+118>:	mov    eax,DWORD PTR [esp+0x18]
+   0x08048f3a <+122>:	mov    DWORD PTR [esp],eax
+   0x08048f3d <+125>:	call   0x8054690 <setresuid>
+   0x08048f42 <+130>:	lea    eax,[esp+0x10]
+   0x08048f46 <+134>:	mov    DWORD PTR [esp+0x4],eax
+   0x08048f4a <+138>:	mov    DWORD PTR [esp],0x80c5348
+   0x08048f51 <+145>:	call   0x8054640 <execv>
+   0x08048f56 <+150>:	jmp    0x8048f80 <main+192>
+   0x08048f58 <+152>:	mov    eax,ds:0x80ee170
+   0x08048f5d <+157>:	mov    edx,eax
+   0x08048f5f <+159>:	mov    eax,0x80c5350
+   0x08048f64 <+164>:	mov    DWORD PTR [esp+0xc],edx
+   0x08048f68 <+168>:	mov    DWORD PTR [esp+0x8],0x5
+   0x08048f70 <+176>:	mov    DWORD PTR [esp+0x4],0x1
+   0x08048f78 <+184>:	mov    DWORD PTR [esp],eax
+   0x08048f7b <+187>:	call   0x804a230 <fwrite>
+   0x08048f80 <+192>:	mov    eax,0x0
+   0x08048f85 <+197>:	leave  
+   0x08048f86 <+198>:	ret    
+End of assembler dump.
+```
+
+The assembly lays the logic bare:
+
+## Assembly Breakdown :
+---------------------------
+The critical sequence begins at `0x08048ed4 <+20>`, where `atoi` is invoked to parse the first command-line argument into an integer. Immediately after, at `0x08048ed9 <+25>`, the result sitting in `eax` is compared against `0x1a7` — which is decimal **423**. If they don't match, the `jne` at `0x08048ede <+30>` redirects flow to `0x8048f58 <main+152>`, the failure path.
+
+```
+Dump of assembler code for function main:
+   0x08048ed4 <+20>:	call   0x8049710 <atoi>
+   0x08048ed9 <+25>:	cmp    eax,0x1a7
+   0x08048ede <+30>:	jne    0x8048f58 <main+152>
+   ...
+```
+
+---------------------------
+
+1. **Argument Parsing:** `argv[1]` is fetched from the stack and handed directly to `atoi` at `0x08048ed4`. The integer result ends up in `eax`.
+
+2. **The Magic Number Check:** At `0x08048ed9`, `eax` is compared against `0x1a7` (`423` decimal). A mismatch unconditionally branches to `0x8048f58`.
+
+3. **The Rejection Branch:** Landing at `0x8048f58` triggers a `fwrite` call that emits "No !" before the program exits cleanly.
+
+The takeaway: the program is a pure gatekeeper — pass it exactly `423` and it opens the door; anything else slams it shut.
+
+---
+
+#### **5. Solution**
+The exploit here requires no shellcode, no overflow, and no fancy tricks — just the right number:
+
+- Supply `423` as the sole command-line argument.
+
+```
+level0@RainFall:~$ ./level0 423
+```
+
+With the correct value, the binary transitions into privilege-adjustment mode — calling `getegid`, `geteuid`, `setresgid`, and `setresuid` — before executing `/bin/sh` via `execv`, handing us an elevated shell.
+```
+level0@RainFall:~$ ./level0 423
+$ whoami
+level1
+$ cat /home/user/level1/.pass
+1fe8a524fa4bec01ca4ea2a869af2a02260d4a7d5fe7e7c24d8617e6dca12d3a
+```
